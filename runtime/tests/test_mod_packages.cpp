@@ -1610,8 +1610,10 @@ int main() {
 
         ModPackageManager split(split_root);
         check(split.scan(&error), error.c_str());
-        check(!fs::exists(split_root / "packages"),
-              "the legacy mods/packages tree must be migrated away");
+        check(fs::exists(split_root / "packages/player.mod/1.0.0/manifest.toml"),
+              "the legacy source package must remain as a recovery copy");
+        check(fs::exists(split_root / "packages/psx.builtin/1.0.0/manifest.toml"),
+              "a legacy duplicate of a bundled package must not be deleted");
         check(fs::exists(split_root / "installed/player.mod/1.0.0/manifest.toml"),
               "a player-installed package must migrate into mods/installed");
         check(!fs::exists(split_root / "installed/psx.builtin"),
@@ -1665,6 +1667,51 @@ int main() {
                               return e.find("broken.mod") != std::string::npos;
                           }),
               "an unparseable manifest must be reported by scan_errors()");
+    }
+
+    /* RecompLauncher stores player-owned mods and preferences outside the
+     * installation while reading build-owned packages beside the executable. */
+    {
+        const fs::path install_root = root / "launcher-install";
+        const fs::path old_mods = install_root / "mods";
+        const fs::path data_mods = root / "launcher-data" / "mods";
+
+        write_text(old_mods / "packages/launcher.player/1.0.0/manifest.toml",
+                   manifest("launcher.player", "1.0.0"));
+        write_text(old_mods / "installed/previous.player/2.0.0/manifest.toml",
+                   manifest("previous.player", "2.0.0"));
+        write_text(old_mods / "bundled/launcher.builtin/1.0.0/manifest.toml",
+                   manifest("launcher.builtin", "1.0.0"));
+        write_text(old_mods / "state.toml",
+                   "format_version = 2\n\n"
+                   "[[package]]\n"
+                   "id = \"launcher.player\"\n"
+                   "enabled = true\n"
+                   "version = \"1.0.0\"\n");
+
+        ModPackageManager launcher(data_mods);
+        launcher.set_bundled_root(old_mods / "bundled");
+        launcher.set_legacy_root(old_mods);
+        launcher.set_application_dir(install_root);
+        check(launcher.scan(&error), error.c_str());
+        check(launcher.load_state(&error), error.c_str());
+
+        check(launcher.packages().count("launcher.player") == 1,
+              "a legacy package must be copied into launcher-owned storage");
+        check(launcher.packages().count("previous.player") == 1,
+              "a previous installed/ catalog must be copied into launcher-owned storage");
+        check(launcher.packages().at("launcher.builtin").at("1.0.0").origin ==
+                  ModPackageOrigin::Bundled,
+              "bundled packages must still be scanned from the installation directory");
+        check(fs::exists(data_mods / "state.toml"),
+              "the old mod selection state must be copied to launcher data");
+        check(fs::exists(old_mods / "state.toml"),
+              "the old selection state must remain in the installation as a backup");
+        check(fs::exists(old_mods / "packages/launcher.player/1.0.0/manifest.toml"),
+              "legacy packages must remain after successful migration");
+        const auto saved = launcher.selections().find("launcher.player");
+        check(saved != launcher.selections().end() && saved->second.enabled,
+              "the migrated selection state must be loaded");
     }
 
     /* Channels. A feature carries its own maturity: a package is the trust and
