@@ -18,7 +18,10 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
                             const std::string& game_id,
                             uint32_t game_entry_pc,
                             const std::filesystem::path& exe_path = {},
-                            std::string* error = nullptr);
+                            std::string* error = nullptr,
+                            const std::filesystem::path& bundled_root = {},
+                            const std::filesystem::path& legacy_root = {},
+                            const std::filesystem::path& application_dir = {});
 bool mod_runtime_commit(const std::filesystem::path& disc_path = {},
                         std::string* error = nullptr,
                         bool save_selection = true);
