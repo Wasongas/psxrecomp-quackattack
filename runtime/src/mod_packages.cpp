@@ -2968,14 +2968,13 @@ void ModPackageManager::migrate_legacy_root() {
         if (iter_ec) ++failed;
     };
 
-    /* The old packages/ tree mixed bundled and player-owned content. Avoid
-     * copying a copy already present in the current bundled catalog. */
-    copy_catalog(legacy_base / "packages", true);
-
-    /* Older split installs may already have an installed/ tree beside the
-     * executable. Bring across missing versions without overwriting newer
-     * versions that the launcher already owns. */
+    /* An older split install's installed/ catalog is the more authoritative
+     * player-owned source, so copy it before importing the older mixed tree. */
     copy_catalog(legacy_base / "installed", false);
+
+    /* The old packages/ tree mixed bundled and player-owned content. Import
+     * only missing packages, skipping copies already staged in bundled/. */
+    copy_catalog(legacy_base / "packages", true);
 
     /* Player selections belong beside the new installed catalog. If a newer
      * state already exists, keep it; otherwise copy the old file and retain
