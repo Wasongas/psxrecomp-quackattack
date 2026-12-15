@@ -21078,14 +21078,23 @@ int main(int argc, char** argv) {
         }
     }
 
-    /* Scan <exe_dir>/mods and load persisted enable/option state. Everything
-     * downstream — the launcher Mods tab (gi.mods), disc patching, the
-     * psx_mod_set_* callbacks — is inert until this runs. */
+    /* Shipped mods remain beside the executable. RecompLauncher-owned mods
+     * and their selection state live in its writable per-game data directory. */
     {
+        const std::filesystem::path exe_dir = exe_dir_from_argv(argv[0]);
+        const char* launcher_data = std::getenv("RECOMPLAUNCHER_DATA");
+        const bool use_launcher_data = launcher_data && launcher_data[0];
+        const std::filesystem::path mods_root =
+            (use_launcher_data ? user_data_dir_from_argv(argv[0]) : exe_dir) / "mods";
+        const std::filesystem::path bundled_root =
+            use_launcher_data ? exe_dir / "mods" / "bundled" : std::filesystem::path{};
+        const std::filesystem::path legacy_root =
+            use_launcher_data ? exe_dir / "mods" : std::filesystem::path{};
+
         std::string mod_error;
         if (!PSXRecompV4::mod_runtime_initialize(
-                exe_dir_from_argv(argv[0]) / "mods", game_id,
-                game_entry_pc, text_guard_exe_path, &mod_error)) {
+                mods_root, game_id, game_entry_pc, text_guard_exe_path, &mod_error,
+                bundled_root, legacy_root, exe_dir)) {
             std::fprintf(stderr, "psxrecomp: mods unavailable: %s\n",
                          mod_error.c_str());
         }
