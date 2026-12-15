@@ -3006,10 +3006,10 @@ void ModPackageManager::migrate_legacy_root() {
             } else if (!new_exists) {
                 fs::create_directories(root_, state_ec);
                 fs::path staging = new_state;
-                staging += ".migration";
-                if (!state_ec && fs::exists(staging, state_ec)) {
-                    ++failed;
-                } else if (!state_ec) {
+                const auto nonce =
+                    std::chrono::steady_clock::now().time_since_epoch().count();
+                staging += ".migration-" + std::to_string(nonce);
+                if (!state_ec) {
                     fs::copy_file(old_state, staging, fs::copy_options::none, state_ec);
                     if (!state_ec) fs::rename(staging, new_state, state_ec);
                     if (state_ec) {
