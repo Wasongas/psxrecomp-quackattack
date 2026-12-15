@@ -1721,6 +1721,23 @@ int main() {
         const auto saved = launcher.selections().find("launcher.player");
         check(saved != launcher.selections().end() && saved->second.enabled,
               "the migrated selection state must be loaded");
+
+        /* Once the launcher has its own state, it must win over the retained
+         * legacy copy on every subsequent startup. */
+        write_text(data_mods / "state.toml",
+                   "format_version = 2\n\n"
+                   "[[package]]\n"
+                   "id = \"launcher.player\"\n"
+                   "enabled = false\n"
+                   "version = \"1.0.0\"\n");
+        ModPackageManager current_state(data_mods);
+        current_state.set_bundled_root(old_mods / "bundled");
+        current_state.set_legacy_root(old_mods);
+        check(current_state.scan(&error), error.c_str());
+        check(current_state.load_state(&error), error.c_str());
+        const auto current = current_state.selections().find("launcher.player");
+        check(current != current_state.selections().end() && !current->second.enabled,
+              "new launcher state must take precedence over the preserved legacy state");
     }
 
     /* Channels. A feature carries its own maturity: a package is the trust and
