@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -2951,15 +2952,27 @@ void ModPackageManager::migrate_legacy_root() {
                 if (entry_ec) { ++failed; continue; }
 
                 fs::create_directories(destination.parent_path(), entry_ec);
-                if (!entry_ec) {
-                    fs::copy(version_it->path(), destination,
-                             fs::copy_options::recursive, entry_ec);
+                if (entry_ec) { ++failed; continue; }
+
+                /* Copy to a unique sibling first, then publish with rename.
+                 * An interrupted copy cannot leave a partial package at its
+                 * final path and block a later migration attempt. */
+                const auto nonce =
+                    std::chrono::steady_clock::now().time_since_epoch().count();
+                fs::path staging = destination;
+                staging += ".migration-" + std::to_string(nonce);
+                if (fs::exists(staging, entry_ec)) {
+                    ++failed;
+                    continue;
                 }
+                if (entry_ec) { ++failed; continue; }
+
+                fs::copy(version_it->path(), staging,
+                         fs::copy_options::recursive, entry_ec);
+                if (!entry_ec) fs::rename(staging, destination, entry_ec);
                 if (entry_ec) {
-                    /* Remove only the incomplete destination created by this
-                     * attempt. The original package is never touched. */
                     std::error_code cleanup_ec;
-                    fs::remove_all(destination, cleanup_ec);
+                    fs::remove_all(staging, cleanup_ec);
                     ++failed;
                 }
             }
@@ -2992,9 +3005,21 @@ void ModPackageManager::migrate_legacy_root() {
                 ++failed;
             } else if (!new_exists) {
                 fs::create_directories(root_, state_ec);
-                if (!state_ec)
-                    fs::copy_file(old_state, new_state, fs::copy_options::none, state_ec);
-                if (state_ec) ++failed;
+                fs::path staging = new_state;
+                staging += ".migration";
+                if (!state_ec && fs::exists(staging, state_ec)) {
+                    ++failed;
+                } else if (!state_ec) {
+                    fs::copy_file(old_state, staging, fs::copy_options::none, state_ec);
+                    if (!state_ec) fs::rename(staging, new_state, state_ec);
+                    if (state_ec) {
+                        std::error_code cleanup_ec;
+                        fs::remove(staging, cleanup_ec);
+                        ++failed;
+                    }
+                } else {
+                    ++failed;
+                }
             }
         }
     }
