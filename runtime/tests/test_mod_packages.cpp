@@ -1678,8 +1678,14 @@ int main() {
 
         write_text(old_mods / "packages/launcher.player/1.0.0/manifest.toml",
                    manifest("launcher.player", "1.0.0"));
+        write_text(old_mods / "packages/previous.player/2.0.0/manifest.toml",
+                   manifest("previous.player", "2.0.0"));
+        write_text(old_mods / "packages/previous.player/2.0.0/packages-copy.marker",
+                   "older mixed catalog");
         write_text(old_mods / "installed/previous.player/2.0.0/manifest.toml",
                    manifest("previous.player", "2.0.0"));
+        write_text(old_mods / "installed/previous.player/2.0.0/installed-copy.marker",
+                   "newer split catalog");
         write_text(old_mods / "bundled/launcher.builtin/1.0.0/manifest.toml",
                    manifest("launcher.builtin", "1.0.0"));
         write_text(old_mods / "state.toml",
@@ -1700,6 +1706,9 @@ int main() {
               "a legacy package must be copied into launcher-owned storage");
         check(launcher.packages().count("previous.player") == 1,
               "a previous installed/ catalog must be copied into launcher-owned storage");
+        check(fs::exists(data_mods / "installed/previous.player/2.0.0/installed-copy.marker") &&
+                  !fs::exists(data_mods / "installed/previous.player/2.0.0/packages-copy.marker"),
+              "a previous split installed package must take priority over the older mixed catalog");
         check(launcher.packages().at("launcher.builtin").at("1.0.0").origin ==
                   ModPackageOrigin::Bundled,
               "bundled packages must still be scanned from the installation directory");
