@@ -21019,7 +21019,23 @@ int main(int argc, char** argv) {
     auto run_deferred_overlay_init = [&]() {
         PSXRecompV4::HostLaunchTimingScope timing(HOST_LAUNCH_OVERLAY_WORKER);
         std::filesystem::path exe_dir = exe_dir_from_argv(argv[0]);
-        std::string cache_dir = (exe_dir / "cache").string();
+        std::filesystem::path cache_path = exe_dir / "cache";
+        /* RecompLauncher owns writable per-game data separately from the
+         * installed program. Keep the standalone default unless the launcher
+         * explicitly supplies a cache directory. */
+        if (const char* e = std::getenv("PSX_OVERLAY_CACHE_DIR")) {
+            if (e[0]) {
+                cache_path = std::filesystem::path(e);
+                std::error_code cache_ec;
+                std::filesystem::create_directories(cache_path, cache_ec);
+                if (cache_ec) {
+                    throw std::runtime_error(
+                        "cannot create overlay cache directory " +
+                        cache_path.string() + ": " + cache_ec.message());
+                }
+            }
+        }
+        std::string cache_dir = cache_path.string();
         std::filesystem::path captures_path =
             resolve_overlay_capture_path(deferred_overlay_project_root, exe_dir, game_id);
         if (!overlay_capture_set_path(captures_path.string().c_str())) {
