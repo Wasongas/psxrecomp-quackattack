@@ -1819,10 +1819,25 @@ ModPackageManager::ModPackageManager(fs::path mods_root) : root_(std::move(mods_
 
 void ModPackageManager::set_root(fs::path mods_root) {
     root_ = std::move(mods_root);
+    bundled_root_override_.clear();
+    legacy_root_.clear();
+    application_dir_.clear();
     packages_.clear();
     selections_.clear();
     sources_.clear();
     generated_resource_defaults_.clear();
+}
+
+void ModPackageManager::set_bundled_root(fs::path packages_root) {
+    bundled_root_override_ = std::move(packages_root);
+}
+
+void ModPackageManager::set_legacy_root(fs::path mods_root) {
+    legacy_root_ = std::move(mods_root);
+}
+
+void ModPackageManager::set_application_dir(fs::path application_dir) {
+    application_dir_ = std::move(application_dir);
 }
 
 bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
@@ -2880,62 +2895,117 @@ bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
 }
 
 void ModPackageManager::migrate_legacy_root() {
-    std::error_code ec;
-    const fs::path legacy = root_ / "packages";
-    if (!fs::exists(legacy, ec)) return;
+    if (root_.empty()) return;
+
+    const fs::path legacy_base = legacy_root_.empty() ? root_ : legacy_root_;
     const fs::path installed = installed_root();
     const fs::path bundled = bundled_root();
-    size_t stranded = 0;
-    for (const fs::directory_entry& id_dir : fs::directory_iterator(legacy, ec)) {
-        if (ec) break;
-        if (!id_dir.is_directory()) continue;
-        const std::string id = id_dir.path().filename().string();
-        for (const fs::directory_entry& version_dir :
-             fs::directory_iterator(id_dir.path(), ec)) {
-            if (ec) break;
-            if (!version_dir.is_directory()) continue;
-            const std::string version = version_dir.path().filename().string();
-            std::error_code move_ec;
-            /* Already staged by the build: this copy is redundant output, not
-             * anything the player owns. */
-            if (fs::exists(bundled / id / version, move_ec)) {
-                fs::remove_all(version_dir.path(), move_ec);
+    size_t failed = 0;
+
+    /* Copy one old package catalog into installed/. Never move or delete the
+     * source: it remains a recovery copy, even after a successful migration. */
+    auto copy_catalog = [&](const fs::path& source_root, bool skip_bundled) {
+        if (source_root.empty() ||
+            source_root.lexically_normal() == installed.lexically_normal()) return;
+
+        std::error_code iter_ec;
+        if (!fs::exists(source_root, iter_ec)) {
+            if (iter_ec) ++failed;
+            return;
+        }
+        if (!fs::is_directory(source_root, iter_ec)) {
+            if (iter_ec) ++failed;
+            return;
+        }
+
+        fs::directory_iterator id_it(source_root, iter_ec), id_end;
+        for (; !iter_ec && id_it != id_end; id_it.increment(iter_ec)) {
+            std::error_code type_ec;
+            if (!id_it->is_directory(type_ec)) {
+                if (type_ec) ++failed;
                 continue;
             }
-            const fs::path destination = installed / id / version;
-            if (fs::exists(destination, move_ec)) {
-                fs::remove_all(version_dir.path(), move_ec);
-                continue;
-            }
-            fs::create_directories(destination.parent_path(), move_ec);
-            if (move_ec) { ++stranded; continue; }
-            fs::rename(version_dir.path(), destination, move_ec);
-            if (move_ec) {
-                /* Cross-device or a locked file: copy rather than lose it. */
-                move_ec.clear();
-                fs::copy(version_dir.path(), destination,
-                         fs::copy_options::recursive, move_ec);
-                if (move_ec) {
-                    ++stranded;
+            const std::string id = id_it->path().filename().string();
+            std::error_code version_ec;
+            fs::directory_iterator version_it(id_it->path(), version_ec), version_end;
+            for (; !version_ec && version_it != version_end;
+                 version_it.increment(version_ec)) {
+                std::error_code entry_ec;
+                if (!version_it->is_directory(entry_ec)) {
+                    if (entry_ec) ++failed;
                     continue;
                 }
-                fs::remove_all(version_dir.path(), move_ec);
+
+                const std::string version = version_it->path().filename().string();
+                if (skip_bundled && fs::exists(bundled / id / version, entry_ec)) {
+                    if (entry_ec) ++failed;
+                    continue;
+                }
+                if (entry_ec) { ++failed; continue; }
+
+                const fs::path destination = installed / id / version;
+                if (fs::exists(destination, entry_ec)) {
+                    if (entry_ec) ++failed;
+                    continue; /* New launcher-owned data always wins. */
+                }
+                if (entry_ec) { ++failed; continue; }
+
+                fs::create_directories(destination.parent_path(), entry_ec);
+                if (!entry_ec) {
+                    fs::copy(version_it->path(), destination,
+                             fs::copy_options::recursive, entry_ec);
+                }
+                if (entry_ec) {
+                    /* Remove only the incomplete destination created by this
+                     * attempt. The original package is never touched. */
+                    std::error_code cleanup_ec;
+                    fs::remove_all(destination, cleanup_ec);
+                    ++failed;
+                }
+            }
+            if (version_ec) ++failed;
+        }
+        if (iter_ec) ++failed;
+    };
+
+    /* The old packages/ tree mixed bundled and player-owned content. Avoid
+     * copying a copy already present in the current bundled catalog. */
+    copy_catalog(legacy_base / "packages", true);
+
+    /* Older split installs may already have an installed/ tree beside the
+     * executable. Bring across missing versions without overwriting newer
+     * versions that the launcher already owns. */
+    copy_catalog(legacy_base / "installed", false);
+
+    /* Player selections belong beside the new installed catalog. If a newer
+     * state already exists, keep it; otherwise copy the old file and retain
+     * the original in the installation directory. */
+    if (legacy_base.lexically_normal() != root_.lexically_normal()) {
+        const fs::path old_state = legacy_base / "state.toml";
+        const fs::path new_state = root_ / "state.toml";
+        std::error_code state_ec;
+        const bool old_exists = fs::exists(old_state, state_ec);
+        if (state_ec) {
+            ++failed;
+        } else if (old_exists) {
+            const bool new_exists = fs::exists(new_state, state_ec);
+            if (state_ec) {
+                ++failed;
+            } else if (!new_exists) {
+                fs::create_directories(root_, state_ec);
+                if (!state_ec)
+                    fs::copy_file(old_state, new_state, fs::copy_options::none, state_ec);
+                if (state_ec) ++failed;
             }
         }
     }
-    /* Drop the legacy tree only when every version directory was dealt with.
-     * A blanket remove_all here would be the very data loss this migration
-     * exists to end, so anything that could not be moved stays exactly where
-     * it is and is reported instead. */
-    if (stranded != 0 || ec) {
+
+    if (failed != 0) {
         scan_errors_.push_back(
-            legacy.string() + ": could not migrate " +
-            std::to_string(stranded) + " package version(s) to " +
-            installed.string() + "; the old catalog was left in place");
-        return;
+            legacy_base.string() + ": could not copy " + std::to_string(failed) +
+            " legacy mod item(s) into " + installed.string() +
+            "; original files were preserved");
     }
-    ec.clear();
-    fs::remove_all(legacy, ec);
 }
 
 bool ModPackageManager::scan_root(const fs::path& packages_root,
@@ -3799,7 +3869,9 @@ bool ModPackageManager::prepare_resources(const std::string& game_id,
                     throw std::runtime_error(package->name + ": media preparer is not installed");
                 if (progress && !progress(-1.0f,"Preparing " + feature.name))
                     throw std::runtime_error("Preparation canceled.");
-                ModPrepareContext context{*package, feature.id, disc_path, cache_root, root_.parent_path(), {}, progress};
+                const fs::path app_dir = application_dir_.empty()
+                    ? root_.parent_path() : application_dir_;
+                ModPrepareContext context{*package, feature.id, disc_path, cache_root, app_dir, {}, progress};
                 for (const auto& r : package->resources) if (r.feature_id == feature.id && r.input_only &&
                         conditions_match(*package, effective[id], feature.id, r.when)) {
                     auto path = feature_resource_path(id, feature.id, r.id);
