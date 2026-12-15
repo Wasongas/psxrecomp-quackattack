@@ -231,6 +231,9 @@ bool offline_disc_independent(const RuntimeMods& s) {
 
 bool catalog_files(RuntimeMods&, std::map<std::filesystem::path, std::string>&);
 
+bool record_selection_file(RuntimeMods& s,
+                           std::map<std::filesystem::path, std::string>& files);
+
 bool dependency_files(RuntimeMods& s, const std::filesystem::path& disc,
                       std::map<std::filesystem::path, std::string>& files,
                       bool disc_independent = false) {
@@ -244,14 +247,26 @@ bool dependency_files(RuntimeMods& s, const std::filesystem::path& disc,
         return true;
     };
     if (!add(disc) || !add(resolve_disc_path(disc).data)) return false;
-    std::error_code ec;
     size_t entries = 0;
-    for (std::filesystem::recursive_directory_iterator it(s.manager.root(), ec), end;
-         !ec && it != end; it.increment(ec)) {
-        if (++entries > 4096) return false;
-        if (it->is_regular_file(ec) && !add(it->path())) return false;
+    const std::filesystem::path catalog_roots[] = {
+        s.manager.bundled_root(), s.manager.installed_root()
+    };
+    for (const auto& catalog_root : catalog_roots) {
+        std::error_code ec;
+        if (!std::filesystem::exists(catalog_root, ec)) {
+            if (ec) return false;
+            continue;
+        }
+        for (std::filesystem::recursive_directory_iterator it(catalog_root, ec), end;
+             !ec && it != end; it.increment(ec)) {
+            if (++entries > 4096) return false;
+            std::error_code type_ec;
+            if (it->is_regular_file(type_ec) && !add(it->path())) return false;
+            if (type_ec) return false;
+        }
+        if (ec) return false;
     }
-    if (ec) return false;
+    if (!record_selection_file(s, files)) return false;
     for (const auto& [id, versions] : s.manager.packages()) {
         (void)versions;
         const auto* package = s.manager.selected_package(id);
@@ -283,21 +298,30 @@ bool record_selection_file(RuntimeMods& s,
 
 bool catalog_files(RuntimeMods& s, std::map<std::filesystem::path, std::string>& files) {
     files.clear();
-    std::error_code ec;
-    if (!std::filesystem::exists(s.manager.root(), ec)) return !ec;
     size_t entries = 0;
-    for (std::filesystem::recursive_directory_iterator it(s.manager.root(), ec), end;
-         !ec && it != end; it.increment(ec)) {
-        if (++entries > 4096) return false;
-        if (it->path().filename() != "manifest.toml") continue;
-        std::string stamp;
-        if (!host_file_identity(it->path(), stamp)) {
-            if (!sha256_file(it->path(), stamp, nullptr)) return false;
-            stamp = "sha256:" + stamp;
+    const std::filesystem::path catalog_roots[] = {
+        s.manager.bundled_root(), s.manager.installed_root()
+    };
+    for (const auto& catalog_root : catalog_roots) {
+        std::error_code ec;
+        if (!std::filesystem::exists(catalog_root, ec)) {
+            if (ec) return false;
+            continue;
         }
-        files[it->path()] = std::move(stamp);
+        for (std::filesystem::recursive_directory_iterator it(catalog_root, ec), end;
+             !ec && it != end; it.increment(ec)) {
+            if (++entries > 4096) return false;
+            if (it->path().filename() != "manifest.toml") continue;
+            std::string stamp;
+            if (!host_file_identity(it->path(), stamp)) {
+                if (!sha256_file(it->path(), stamp, nullptr)) return false;
+                stamp = "sha256:" + stamp;
+            }
+            files[it->path()] = std::move(stamp);
+        }
+        if (ec) return false;
     }
-    return !ec && record_selection_file(s, files);
+    return record_selection_file(s, files);
 }
 
 bool prepared_ticket_matches(const std::filesystem::path& disc) {
@@ -1768,7 +1792,10 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
                             const std::string& game_id,
                             uint32_t game_entry_pc,
                             const std::filesystem::path& exe_path,
-                            std::string* error) {
+                            std::string* error,
+                            const std::filesystem::path& bundled_root,
+                            const std::filesystem::path& legacy_root,
+                            const std::filesystem::path& application_dir) {
     psx_mod_set_disc_request_provider(nullptr);
     mod_runtime_set_mounted_disc_resolver(nullptr, nullptr);
     psx_mod_netplay_set_active(0);
@@ -1806,6 +1833,9 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
     s.disc_enabled = false;
     s.disc_guard_failed = false;
     s.manager.set_root(root);
+    s.manager.set_bundled_root(bundled_root);
+    s.manager.set_legacy_root(legacy_root);
+    s.manager.set_application_dir(application_dir);
     // Optional comma-separated trusted title policy, stronger than omitting
     // bundled manifests: stale/installed copies cannot reactivate these ids.
 #ifdef PSX_MOD_DISABLED_PACKAGES
