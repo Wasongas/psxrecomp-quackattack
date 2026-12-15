@@ -489,6 +489,11 @@ public:
     explicit ModPackageManager(std::filesystem::path mods_root = {});
 
     void set_root(std::filesystem::path mods_root);
+    /* RecompLauncher may keep shipped packages beside the executable while
+     * the player's writable catalog lives under its per-game data directory. */
+    void set_bundled_root(std::filesystem::path packages_root);
+    void set_legacy_root(std::filesystem::path mods_root);
+    void set_application_dir(std::filesystem::path application_dir);
     const std::filesystem::path& root() const { return root_; }
     /* Developer-channel features are stripped at scan and install time unless
      * this is set. Defaults to kDeveloperChannelDefault; tests set it
@@ -503,7 +508,9 @@ public:
     void set_disabled_packages(std::vector<std::string> ids) { disabled_packages_ = std::move(ids); }
 
     /* Build-owned catalog: wiped and re-staged by every build. */
-    std::filesystem::path bundled_root() const { return root_ / "bundled"; }
+    std::filesystem::path bundled_root() const {
+        return bundled_root_override_.empty() ? root_ / "bundled" : bundled_root_override_;
+    }
     /* Launcher-owned catalog: a build never touches this tree. */
     std::filesystem::path installed_root() const { return root_ / "installed"; }
 
@@ -624,9 +631,8 @@ public:
     std::vector<std::string> dormant_selections() const;
 
 private:
-    /* One-time move of a pre-split <exe>/mods/packages tree into the two
-     * owned roots. Anything the build also staged into bundled/ is dropped;
-     * everything else is the player's and moves to installed/. */
+    /* Copy older catalogs and preferences into the writable root. The old
+     * files are retained as a recovery copy; existing destination data wins. */
     void migrate_legacy_root();
     bool scan_root(const std::filesystem::path& packages_root,
                    ModPackageOrigin origin, std::string* error);
@@ -644,6 +650,9 @@ private:
     std::map<std::tuple<std::string, std::string, std::string>, std::filesystem::path>
         generated_resource_defaults_;
     std::filesystem::path root_;
+    std::filesystem::path bundled_root_override_;
+    std::filesystem::path legacy_root_;
+    std::filesystem::path application_dir_;
     bool developer_channel_ = kDeveloperChannelDefault;
     std::vector<std::string> scan_errors_;
     std::map<std::string, std::map<std::string, ModPackage>> packages_;
